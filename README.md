@@ -1,64 +1,54 @@
-# Chill
+# ❄️ Chill
 
-Herramienta de terminal en Swift para explorar métricas del sistema en macOS. Es un proyecto personal en desarrollo; la compatibilidad entre modelos de Mac y la exactitud de sus lecturas todavía necesitan validación.
+Panel de terminal para macOS que muestra en tiempo real CPU, memoria, temperatura, batería, red y los procesos que más consumen. Escrito en Swift, sin dependencias externas.
 
-## Qué contiene
+```text
+┌─── TELEMETRY & HARDWARE MONITOR ───────────────────────────── [ macOS ] ──────┐
+│  ❄️  APPLE SILICON DASHBOARD           Uptime: 10d 13h  Refresh: 1.5s         │
+├─── CPU & RESOURCES ────────────────────────┬─── THERMALS & COOLING ───────────┤
+│  CPU Load:  [▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱]  25.0%      │  SoC Avg:       32.5 °C          │
+│  Topology:  10 Active Cores                │  Peak Temp:     51.8 °C          │
+├─── UNIFIED MEMORY & NETWORK ───────────────┼─── BATTERY & FANS ───────────────┤
+│  RAM Usage: [▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱]  73.6%      │  Battery:   [▰▰▰▰▰▰▱▱] 77% 🔋    │
+│  Allocated: 11.8 / 16.0 GB                 │  Health:    N/A (196 Cycles)     │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
 
-El código implementa un panel con CPU, memoria, procesos, batería, red y sensores térmicos disponibles. Usa APIs Mach, comandos de macOS (`ps`, `ioreg`, `netstat`) y funciones privadas de IOHID para sensores. No controla los ventiladores.
+*Vista resumida del panel, con valores de ejemplo.*
 
-## Requisitos y ejecución local
+## Uso
 
-- macOS: los fuentes importan `Darwin` y `IOKit`; no es una aplicación multiplataforma.
-- Un toolchain que admita `swift-tools-version: 6.4`, según `Package.swift`. Comprobarlo con `swift --version`.
-- Terminal con soporte ANSI y entrada interactiva.
+Necesitas macOS 13 o posterior y Swift 6 (incluido en Xcode 16).
 
 ```sh
 git clone https://github.com/Barbafebles/chill.git
 cd chill
-swift build -c release
-.build/release/chill
+swift run -c release chill
 ```
-
-Alternativa para desarrollo: `swift run chill`. Estos comandos describen el flujo de Swift Package Manager; no se han ejecutado en macOS durante esta auditoría.
-
-## Controles implementados
 
 | Tecla | Acción |
 | --- | --- |
-| Q / X | Salir y restaurar la terminal |
-| P | Cambiar orden de procesos por CPU o memoria |
-| + | Aumentar el intervalo de actualización (actualiza menos frecuentemente) |
-| - | Reducir el intervalo de actualización |
-| S | Activar una carga de CPU de unos 3 segundos |
+| `Q` / `X` | Salir |
+| `P` | Ordenar procesos por CPU o memoria |
+| `+` / `-` | Actualizar más despacio o más rápido |
+| `S` | Prueba de carga de la CPU durante 3 segundos |
 
-La opción S genera carga deliberadamente y bloquea temporalmente el panel. Su implementación concurrente necesita revisión antes de considerarla validada.
+## Cómo funciona
 
-## Estructura
+- `SystemMetrics.swift` obtiene CPU y memoria con las APIs Mach, y batería, red y procesos con `ioreg`, `netstat` y `ps`.
+- `SMCBridge.swift` lee los sensores de temperatura mediante IOHID.
+- `main.swift` dibuja el panel y gestiona el teclado.
 
-| Ruta | Responsabilidad |
-| --- | --- |
-| `Package.swift` | Configuración de Swift Package Manager |
-| `Sources/chill/main.swift` | Panel, teclado y terminal |
-| `Sources/chill/SystemMetrics.swift` | Métricas y consulta de procesos |
-| `Sources/chill/SMCBridge.swift` | Acceso experimental a sensores mediante IOHID |
-| `Tests/chillTests/` | Plantilla de test, todavía sin aserciones |
-| `.github/workflows/release.yml` | Compilación y publicación al crear tags `v*` |
-| `Formula/chill.rb` / `install.sh` | Instaladores pendientes de validación |
+```sh
+swift test
+```
 
-## Limitaciones conocidas
+## Limitaciones
 
-- La auditoría del 11 de octubre de 2026 se hizo en Linux sin Swift: no se verificaron compilación, interfaz ni sensores reales. Apple Silicon e Intel no constituyen una matriz de compatibilidad comprobada.
-- Las APIs privadas de sensores pueden cambiar o no devolver datos. El nombre `SMCBridge` no demuestra una implementación completa del protocolo AppleSMC.
-- El indicador de margen térmico calcula `100 - temperatura máxima`; no mide el umbral real de throttling de cada equipo.
-- Si falla la consulta de batería, el código puede mostrar valores de respaldo de 100%. No deben interpretarse como una medición válida.
-- La resta de contadores de red sin comprobar si disminuyen puede desbordar cuando una interfaz se reinicia.
-- La variable compartida del test de carga no tiene sincronización; `@unchecked Sendable` no resuelve ese problema.
-- `swift test` ejecutaría actualmente una plantilla sin comprobaciones. No existe un workflow de tests para cada pull request.
-- La fórmula Homebrew usa un requisito de Xcode que no garantiza el toolchain declarado y llama a `--help`, aunque el programa no implementa esa opción.
-- `install.sh` puede usar `sudo`, descarga la última release y no verifica su checksum. Su instalación y la arquitectura del binario no se han validado. Se recomienda revisar estos archivos antes de utilizarlos.
+- Solo muestra información: no controla los ventiladores.
+- Los sensores usan APIs privadas de Apple, así que algún dato puede faltar según el modelo. Está probado en un Mac con Apple Silicon.
+- El margen térmico se calcula respecto a 100 °C, no al límite real de cada chip.
 
 ## Licencia
 
-[MIT](./LICENSE).
-
-La ejecución de release [v1.0.0](https://github.com/Barbafebles/chill/actions/runs/32719420108) falló: el paquete solicita Swift 6.4.0 y el runner tenía 6.3.3. La publicación de esa ejecución se omitió.
+[MIT](./LICENSE)

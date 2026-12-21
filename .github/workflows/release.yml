@@ -17,7 +17,7 @@ jobs:
       - name: Build Release Binary
         run: |
           swift build -c release --arch arm64 --arch x86_64
-          cp .build/apple/Products/Release/chill chill
+          cp "$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/chill" chill
           tar -czf chill-macos.tar.gz chill
           shasum -a 256 chill-macos.tar.gz > chill-macos.tar.gz.sha256
 

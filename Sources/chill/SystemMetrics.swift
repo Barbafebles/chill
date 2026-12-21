@@ -32,7 +32,8 @@ public struct BatteryStatus: Sendable {
     public let percentage: Int
     public let isCharging: Bool
     public let cycleCount: Int
-    public let health: Int
+    /// `nil` when macOS does not report the design capacity.
+    public let health: Int?
 }
 
 public final class SystemMetrics: @unchecked Sendable {
@@ -140,7 +141,8 @@ public final class SystemMetrics: @unchecked Sendable {
         } catch { return [] }
     }
 
-    public func getBatteryStatus() -> BatteryStatus {
+    /// Returns `nil` on Macs without a battery or when the reading fails.
+    public func getBatteryStatus() -> BatteryStatus? {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/ioreg")
         task.arguments = ["-rn", "AppleSmartBattery"]
@@ -150,20 +152,20 @@ public final class SystemMetrics: @unchecked Sendable {
             try task.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             guard let output = String(data: data, encoding: .utf8), output.contains("AppleSmartBattery") else {
-                return BatteryStatus(percentage: 100, isCharging: true, cycleCount: 0, health: 100)
+                return nil
             }
-            var cap = 100.0, maxCap = 100.0, designCap = 100.0, cycles = 0, isCharging = false
+            var cap = 100.0, maxCap = 100.0, designCap = 0.0, cycles = 0, isCharging = false
             for line in output.components(separatedBy: .newlines) {
                 if line.contains("\"CurrentCapacity\" =") { cap = Double(line.components(separatedBy: "=").last?.trimmingCharacters(in: .whitespaces) ?? "100") ?? 100.0 }
                 else if line.contains("\"MaxCapacity\" =") { maxCap = Double(line.components(separatedBy: "=").last?.trimmingCharacters(in: .whitespaces) ?? "100") ?? 100.0 }
-                else if line.contains("\"DesignCapacity\" =") { designCap = Double(line.components(separatedBy: "=").last?.trimmingCharacters(in: .whitespaces) ?? "100") ?? 100.0 }
+                else if line.contains("\"DesignCapacity\" =") { designCap = Double(line.components(separatedBy: "=").last?.trimmingCharacters(in: .whitespaces) ?? "0") ?? 0.0 }
                 else if line.contains("\"CycleCount\" =") { cycles = Int(line.components(separatedBy: "=").last?.trimmingCharacters(in: .whitespaces) ?? "0") ?? 0 }
                 else if line.contains("\"IsCharging\" = Yes") { isCharging = true }
             }
             let pct = maxCap > 0 ? Int((cap / maxCap) * 100) : 100
-            let health = designCap > 0 ? Int((maxCap / designCap) * 100) : 100
+            let health = designCap > 0 ? Int((maxCap / designCap) * 100) : nil
             return BatteryStatus(percentage: pct, isCharging: isCharging, cycleCount: cycles, health: health)
-        } catch { return BatteryStatus(percentage: 100, isCharging: true, cycleCount: 0, health: 100) }
+        } catch { return nil }
     }
 
     public func getNetworkSpeed() -> (down: String, up: String) {
@@ -178,7 +180,7 @@ public final class SystemMetrics: @unchecked Sendable {
             guard let output = String(data: data, encoding: .utf8) else { return ("0 B/s", "0 B/s") }
             var totalIn: UInt64 = 0, totalOut: UInt64 = 0
             let lines = output.components(separatedBy: .newlines).dropFirst()
-            for line in lines where line.starts(with: "en") || line.starts(with: "lo") {
+            for line in lines where line.starts(with: "en") {
                 let cols = line.split(separator: " ", omittingEmptySubsequences: true)
                 if let linkIdx = cols.firstIndex(where: { $0.hasPrefix("<Link#") }) {
                     var off = 1
@@ -193,14 +195,20 @@ public final class SystemMetrics: @unchecked Sendable {
                 lastNetIn = totalIn; lastNetOut = totalOut; lastNetTime = now
                 return ("0 B/s", "0 B/s")
             }
-            let bInSec = Double(totalIn - lastNetIn) / timeDiff
-            let bOutSec = Double(totalOut - lastNetOut) / timeDiff
+            let bInSec = Self.rate(current: totalIn, previous: lastNetIn, seconds: timeDiff)
+            let bOutSec = Self.rate(current: totalOut, previous: lastNetOut, seconds: timeDiff)
             lastNetIn = totalIn; lastNetOut = totalOut; lastNetTime = now
-            return (formatBytes(bInSec), formatBytes(bOutSec))
+            return (Self.formatBytes(bInSec), Self.formatBytes(bOutSec))
         } catch { return ("0 B/s", "0 B/s") }
     }
 
-    private func formatBytes(_ bytes: Double) -> String {
+    /// Bytes per second. Counters go back to zero when an interface restarts, so a drop counts as 0.
+    static func rate(current: UInt64, previous: UInt64, seconds: Double) -> Double {
+        guard seconds > 0, current >= previous else { return 0 }
+        return Double(current - previous) / seconds
+    }
+
+    static func formatBytes(_ bytes: Double) -> String {
         if bytes < 0 { return "0 B/s" }
         if bytes >= 1_048_576 { return String(format: "%.1f MB/s", bytes / 1_048_576) }
         else if bytes >= 1024 { return String(format: "%.1f KB/s", bytes / 1024) }

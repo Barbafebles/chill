@@ -3,7 +3,11 @@ import Darwin
 import Dispatch
 
 final class StressState: @unchecked Sendable {
-    var isRunning = true
+    private let lock = NSLock()
+    private var running = true
+
+    var isRunning: Bool { lock.withLock { running } }
+    func stop() { lock.withLock { running = false } }
 }
 
 @MainActor
@@ -85,7 +89,7 @@ struct ChillDashboard {
         return text + String(repeating: " ", count: spaces)
     }
 
-    private static func render(cpu: CPUUsage, mem: MemoryUsage, sensors: [ThermalSensor], fans: [FanStatus], processes: [ProcessItem], batt: BatteryStatus, net: (down: String, up: String)) {
+    private static func render(cpu: CPUUsage, mem: MemoryUsage, sensors: [ThermalSensor], fans: [FanStatus], processes: [ProcessItem], batt: BatteryStatus?, net: (down: String, up: String)) {
         
         cpuHistory.removeFirst()
         cpuHistory.append(cpu.totalUsage)
@@ -95,8 +99,12 @@ struct ChillDashboard {
         let thermalHeadroom = max(0.0, 100.0 - maxTemp)
         let headroomPercent = (thermalHeadroom / 60.0) * 100.0
         
-        let isDesktop = batt.percentage == 100 && batt.cycleCount == 0 && batt.health == 100
-        let battIcon = batt.isCharging ? "⚡️" : "🔋"
+        var batteryText = "  Battery:   Not available"
+        var healthText = "  Health:    N/A"
+        if let batt {
+            batteryText = "  Battery:   [\(makeBar(percentage: Double(batt.percentage), length: 8))] \(batt.percentage)% \(batt.isCharging ? "⚡️" : "🔋")"
+            healthText = "  Health:    \(batt.health.map { "\($0)%" } ?? "N/A") (\(batt.cycleCount) Cycles)"
+        }
         let sortLabel = sortMode == .cpu ? "% CPU" : "% RAM"
 
         var buffer = "\u{001B}[H"
@@ -112,7 +120,7 @@ struct ChillDashboard {
         """
 
         let headerText = "  \u{001B}[1m❄️  APPLE SILICON DASHBOARD\u{001B}[0m           Uptime: \(cpu.uptimeString.padding(toLength: 8, withPad: " ", startingAt: 0)) Refresh: \(String(format: "%.1f", refreshInterval))s"
-        buffer += "│" + padCol(headerText, width: 78) + "  │\n"
+        buffer += "│" + padCol(headerText, width: 78) + " │\n"
         
         buffer += "\u{001B}[36m├─── CPU & RESOURCES ────────────────────────┬─── THERMALS & COOLING ───────────┤\u{001B}[0m\n"
 
@@ -122,9 +130,9 @@ struct ChillDashboard {
 
         buffer += "\u{001B}[36m├─── UNIFIED MEMORY & NETWORK ───────────────┼─── BATTERY & FANS ───────────────┤\u{001B}[0m\n"
         
-        buffer += "│" + padCol("  RAM Usage: [\(makeBar(percentage: mem.percentage))] \(String(format: "%5.1f", mem.percentage))%", width: 44) + "│" + padCol("  Fan State: " + (fans.isEmpty ? "\u{001B}[34m0 RPM (Silent Mode)\u{001B}[0m" : "\u{001B}[32m\(fans[0].currentRPM) RPM\u{001B}[0m"), width: 33) + " │\n"
-        buffer += "│" + padCol("  Allocated: \(String(format: "%4.1f", mem.usedGB)) / \(String(format: "%4.1f", mem.totalGB)) GB", width: 44) + "│" + padCol(isDesktop ? "  Battery:   AC Power (Desktop)" : "  Battery:   [\(makeBar(percentage: Double(batt.percentage), length: 8))] \(batt.percentage)% \(battIcon)", width: 33) + " │\n"
-        buffer += "│" + padCol("  App: \(String(format: "%3.1f", mem.appGB))G | Wired: \(String(format: "%3.1f", mem.wiredGB))G | Comp: \(String(format: "%3.1f", mem.compressedGB))G", width: 44) + "│" + padCol(isDesktop ? "  Health:    N/A" : "  Health:    \(batt.health)% (\(batt.cycleCount) Cycles)", width: 33) + " │\n"
+        buffer += "│" + padCol("  RAM Usage: [\(makeBar(percentage: mem.percentage))] \(String(format: "%5.1f", mem.percentage))%", width: 44) + "│" + padCol("  Fan State: " + (fans.isEmpty ? "\u{001B}[34mNo data\u{001B}[0m" : "\u{001B}[32m\(fans[0].currentRPM) RPM\u{001B}[0m"), width: 33) + " │\n"
+        buffer += "│" + padCol("  Allocated: \(String(format: "%4.1f", mem.usedGB)) / \(String(format: "%4.1f", mem.totalGB)) GB", width: 44) + "│" + padCol(batteryText, width: 33) + " │\n"
+        buffer += "│" + padCol("  App: \(String(format: "%3.1f", mem.appGB))G | Wired: \(String(format: "%3.1f", mem.wiredGB))G | Comp: \(String(format: "%3.1f", mem.compressedGB))G", width: 44) + "│" + padCol(healthText, width: 33) + " │\n"
         buffer += "│" + padCol("  Live Net:  ↓ \(net.down.padding(toLength: 8, withPad: " ", startingAt: 0)) | ↑ \(net.up)", width: 44) + "│" + padCol("  Fan Curve: Native macOS (Auto)", width: 33) + " │\n"
 
         buffer += "\u{001B}[36m├─── TOP PROCESSES [ Sort: \(sortLabel) ] ─────────────────────────────────────────────┤\u{001B}[0m\n"
@@ -180,7 +188,7 @@ struct ChillDashboard {
         }
 
         Thread.sleep(forTimeInterval: 3.0)
-        state.isRunning = false
+        state.stop()
         group.wait()
     }
 
@@ -224,4 +232,25 @@ struct ChillDashboard {
     }
 }
 
-ChillDashboard.start()
+let usage = """
+Usage: chill [--help | --version]
+
+Terminal dashboard with CPU, memory, temperature, battery, network and process metrics.
+Keys: Q/X exit, P sort by CPU/RAM, +/- refresh interval, S 3-second CPU stress test.
+"""
+
+switch CommandLine.arguments.dropFirst().first {
+case nil:
+    guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
+        fputs("chill needs an interactive terminal.\n", stderr)
+        exit(1)
+    }
+    ChillDashboard.start()
+case "--help", "-h":
+    print(usage)
+case "--version":
+    print("chill 1.0.1")
+case let option?:
+    fputs("Unknown option: \(option)\n\(usage)\n", stderr)
+    exit(2)
+}

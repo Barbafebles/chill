@@ -6,7 +6,7 @@ class Chill < Formula
   license "MIT"
 
   depends_on :macos
-  depends_on xcode: ["14.0", :build]
+  depends_on xcode: ["16.0", :build]
 
   def install
     system "swift", "build", "-c", "release", "--disable-sandbox"
